@@ -25,7 +25,6 @@
 #include <gz/math/Cylinder.hh>
 #include <gz/math/Helpers.hh>
 #include <gz/math/Inertial.hh>
-#include <gz/math/Sphere.hh>
 
 namespace gz::math
 {
@@ -141,48 +140,249 @@ T Capsule<T>::Volume() const
          (this->length + 4. / 3. * this->radius);
 }
 
+namespace detail
+{
+//////////////////////////////////////////////////
+/// \brief Volume and first moment of the part of the lower hemisphere
+/// {|p| <= r, z <= 0} that is below the plane _n . p <= _offset.
+/// \param[in] _r Radius of the hemisphere.
+/// \param[in] _n Unit normal of the plane.
+/// \param[in] _offset Offset of the plane along _n.
+/// \param[out] _vol Volume of the part below the plane.
+/// \param[out] _moment First moment of that part about the center of the
+/// sphere, i.e. its volume times its centroid.
+template<typename T>
+void hemisphereBelowPlane(const T _r, const Vector3<T> &_n, const T _offset,
+                          T &_vol, Vector3<T> &_moment)
+{
+  _vol = 0;
+  _moment = Vector3<T>::Zero;
+
+  const T r = _r;
+  const T top = std::min(_offset, r);
+  if (r <= 0 || top <= -r)
+    return;
+
+  const T nz = _n.Z();
+  const T m = std::sqrt(std::max(static_cast<T>(0), 1 - nz * nz));
+
+  // Horizontal plane: the part below it is a slab z in [lo, hi].
+  if (m < static_cast<T>(1e-12))
+  {
+    T lo = -r;
+    T hi = 0;
+    if (nz > 0)
+      hi = std::min(hi, _offset);
+    else
+      lo = std::max(lo, -_offset);
+    if (hi <= lo)
+      return;
+
+    auto vol = [r](T _z) { return GZ_PI * (r * r * _z - _z * _z * _z / 3); };
+    auto mz = [r](T _z)
+    {
+      return GZ_PI * (r * r * _z * _z / 2 - _z * _z * _z * _z / 4);
+    };
+    _vol = vol(hi) - vol(lo);
+    _moment.Z(mz(hi) - mz(lo));
+    return;
+  }
+
+  // Slice the hemisphere with planes parallel to the cutting plane, at a
+  // signed distance s from the center. Each slice is a disk of radius
+  // rho = sqrt(r^2 - s^2), cut by the line z = 0. In the slice, with u
+  // measured along e (the direction of +z projected onto the plane), the
+  // part with z <= 0 is u <= -c * s, with c = nz / m.
+  //
+  // The slice is a full disk when -c * s >= rho and empty when
+  // -c * s <= -rho, which splits s at +/- a, a = r * m. For |s| < a it is
+  // a circular segment. The volume and moments below are integrals of the
+  // slice area and its first moment over s in [-r, top], done in closed
+  // form.
+  const Vector3<T> e = (Vector3<T>::UnitZ - _n * nz) / m;
+  const T c = nz / m;
+  const T absC = std::abs(c);
+  // false for a vertical plane, where c = 0
+  const bool tilted = absC > 0;
+  const T signC = (c > 0) ? static_cast<T>(1) : static_cast<T>(-1);
+  const T k = 1 + c * c;
+  const T sqrtK = std::sqrt(k);
+  const T a = r * m;
+  const T r2 = r * r;
+  const T a2 = a * a;
+
+  T vol = 0;
+  T momentN = 0;
+  T momentE = 0;
+
+  // Slices that are full disks: s in [-r, -a] if nz > 0, [a, r] if nz < 0.
+  if (std::abs(nz) > 0)
+  {
+    T lo = (nz > 0) ? -r : a;
+    T hi = std::min((nz > 0) ? -a : r, top);
+    if (hi > lo)
+    {
+      auto vFull = [r2](T _s) { return GZ_PI * (r2 * _s - _s * _s * _s / 3); };
+      auto mFull = [r2](T _s)
+      {
+        return GZ_PI * (r2 * _s * _s / 2 - _s * _s * _s * _s / 4);
+      };
+      vol += vFull(hi) - vFull(lo);
+      momentN += mFull(hi) - mFull(lo);
+    }
+  }
+
+  // Slices that are circular segments: s in [-a, a].
+  const T lo = -a;
+  const T hi = std::min(a, top);
+  if (hi > lo)
+  {
+    // w = sqrt(r^2 - k s^2), written so that it is exactly 0 at s = +/- a
+    auto w = [k, a](T _s)
+    {
+      return std::sqrt(std::max(static_cast<T>(0), k * (a - _s) * (a + _s)));
+    };
+    auto asinA = [a](T _s)
+    {
+      return std::asin(std::clamp(_s / a, static_cast<T>(-1),
+                                  static_cast<T>(1)));
+    };
+
+    // Half angle of the segment, acos(c s / rho). atan2 keeps it exact at
+    // the ends of the interval, where rho = |c s|. With c = 0 every slice
+    // is a half disk.
+    auto halfAngle = [c, tilted](T _s, T _w)
+    {
+      return tilted ? std::atan2(_w, c * _s) : static_cast<T>(GZ_PI / 2);
+    };
+
+    // Antiderivative of the segment area.
+    auto vPart = [&](T _s)
+    {
+      const T ws = w(_s);
+      const T g = halfAngle(_s, ws);
+      T v = (r2 * _s - _s * _s * _s / 3) * g;
+      if (tilted)
+      {
+        v += c * ws * ws * ws / (3 * k) - c * r2 * ws / (3 * k)
+           - 2 * r2 * r / 3 * signC * std::atan(ws / (r * absC));
+      }
+      return v;
+    };
+
+    // Antiderivative of s times the segment area.
+    auto mnPart = [&](T _s)
+    {
+      const T ws = w(_s);
+      const T g = halfAngle(_s, ws);
+      const T as = asinA(_s);
+      T v = (r2 * _s * _s / 2 - _s * _s * _s * _s / 4) * g;
+      if (tilted)
+      {
+        const T s2OverW = r2 / (2 * k * sqrtK) * as - _s * ws / (2 * k);
+        const T oneOverW = as / sqrtK;
+        v += c * r2 * (s2OverW - r2 * oneOverW) / 4
+           + signC * r2 * r2 / 4 * std::atan2(absC * _s, ws);
+        const T root = std::sqrt(std::max(static_cast<T>(0),
+                                          (a - _s) * (a + _s)));
+        v -= c * sqrtK * (_s / 8 * (2 * _s * _s - a2) * root
+                          + a2 * a2 / 8 * as);
+      }
+      return v;
+    };
+
+    // Antiderivative of the first moment of the segment along e, which is
+    // -2/3 (rho^2 - c^2 s^2)^(3/2) = -2/3 k^(3/2) (a^2 - s^2)^(3/2).
+    auto mePart = [&](T _s)
+    {
+      const T root = std::sqrt(std::max(static_cast<T>(0),
+                                        (a - _s) * (a + _s)));
+      return -2 * k * sqrtK / 3 *
+        (_s / 8 * (5 * a2 - 2 * _s * _s) * root
+         + 3 * a2 * a2 / 8 * asinA(_s));
+    };
+
+    vol += vPart(hi) - vPart(lo);
+    momentN += mnPart(hi) - mnPart(lo);
+    momentE += mePart(hi) - mePart(lo);
+  }
+
+  _vol = vol;
+  _moment = _n * momentN + e * momentE;
+}
+
+//////////////////////////////////////////////////
+/// \brief Volume and first moment of the part of a capsule below a plane.
+/// \param[in] _radius Radius of the capsule.
+/// \param[in] _length Length of the cylindrical part of the capsule.
+/// \param[in] _plane The plane.
+/// \param[out] _vol Volume below the plane.
+/// \param[out] _moment First moment of that volume about the center of
+/// the capsule.
+template<typename T>
+void capsuleBelowPlane(const T _radius, const T _length,
+                       const Plane<T> &_plane, T &_vol, Vector3<T> &_moment)
+{
+  _vol = 0;
+  _moment = Vector3<T>::Zero;
+
+  const T normalLength = _plane.Normal().Length();
+  if (normalLength <= 0)
+  {
+    // Degenerate plane: every point is below it if the offset is not
+    // negative, and none is otherwise.
+    if (_plane.Offset() >= 0)
+    {
+      _vol = GZ_PI * _radius * _radius * (_length + 4 * _radius / 3);
+    }
+    return;
+  }
+
+  const Vector3<T> n = _plane.Normal() / normalLength;
+  const T d = _plane.Offset() / normalLength;
+  const T halfLen = _length / 2;
+
+  // Cylinder in the middle
+  Plane<T> unitPlane(n, d);
+  Cylinder<T> cyl(_length, _radius);
+  const T vCyl = cyl.VolumeBelow(unitPlane);
+  _vol += vCyl;
+  if (vCyl > 0)
+  {
+    auto covCyl = cyl.CenterOfVolumeBelow(unitPlane);
+    if (covCyl.has_value())
+      _moment += *covCyl * vCyl;
+  }
+
+  T v;
+  Vector3<T> mom;
+
+  // Bottom hemisphere, centered at (0, 0, -halfLen) and pointing down.
+  hemisphereBelowPlane(_radius, n, d + n.Z() * halfLen, v, mom);
+  _vol += v;
+  _moment += mom + Vector3<T>(0, 0, -halfLen) * v;
+
+  // Top hemisphere, centered at (0, 0, halfLen) and pointing up. Mirror it
+  // in z so that it points down, along with the plane.
+  const Vector3<T> nMirror(n.X(), n.Y(), -n.Z());
+  hemisphereBelowPlane(_radius, nMirror, d - n.Z() * halfLen, v, mom);
+  _vol += v;
+  _moment += Vector3<T>(mom.X(), mom.Y(), -mom.Z())
+           + Vector3<T>(0, 0, halfLen) * v;
+}
+}  // namespace detail
+
 //////////////////////////////////////////////////
 template<typename T>
 T Capsule<T>::VolumeBelow(const Plane<T> &_plane) const
 {
-  auto r = this->radius;
-  auto halfLen = this->length / 2;
-
-  if (r <= 0 || this->length <= 0)
+  if (this->radius <= 0 || this->length <= 0)
     return 0;
 
-  // Decompose into: bottom hemisphere at z = -halfLen,
-  // cylinder from -halfLen to +halfLen, top hemisphere at z = +halfLen.
-  // Translate the plane to each sub-shape's local frame.
-
-  auto n = _plane.Normal();
-  auto d = _plane.Offset();
-
-  // Decompose into cylinder middle + bottom hemisphere + top hemisphere.
-  // For a sub-shape centered at (0,0,zOff), the plane in its local
-  // frame has the same normal but offset d' = d - n.Z()*zOff.
-
-  Sphere<T> sphere(r);
-  Cylinder<T> cyl(this->length, r);
-  T vCyl = cyl.VolumeBelow(_plane);
-
-  T halfSphereVol = sphere.Volume() / 2;
-
-  // Bottom hemisphere: center at (0,0,-halfLen), hemisphere is z <= 0 local.
-  // Translate plane to sphere's local frame.
-  Plane<T> planeBot(n, d + n.Z() * halfLen);
-  T vSphereBot = sphere.VolumeBelow(planeBot);
-  // The hemisphere is {z <= 0}. The sphere volume below cutting plane
-  // that lies within this hemisphere is min(vSphereBot, halfSphereVol).
-  T vBot = std::min(vSphereBot, halfSphereVol);
-
-  // Top hemisphere: center at (0,0,+halfLen), hemisphere is z >= 0 local.
-  Plane<T> planeTop(n, d - n.Z() * halfLen);
-  T vSphereTop = sphere.VolumeBelow(planeTop);
-  // Volume in top hemisphere = volume below plane minus bottom hemisphere
-  T vTop = std::max(static_cast<T>(0), vSphereTop - halfSphereVol);
-
-  return vCyl + vBot + vTop;
+  T vol;
+  Vector3<T> moment;
+  detail::capsuleBelowPlane(this->radius, this->length, _plane, vol, moment);
+  return std::clamp(vol, static_cast<T>(0), this->Volume());
 }
 
 //////////////////////////////////////////////////
@@ -190,110 +390,16 @@ template<typename T>
 std::optional<Vector3<T>>
  Capsule<T>::CenterOfVolumeBelow(const Plane<T> &_plane) const
 {
-  auto r = this->radius;
-  auto halfLen = this->length / 2;
-
-  if (r <= 0 || this->length <= 0)
+  if (this->radius <= 0 || this->length <= 0)
     return std::nullopt;
 
-  auto n = _plane.Normal();
-  auto d = _plane.Offset();
-
-  Sphere<T> sphere(r);
-  Cylinder<T> cyl(this->length, r);
-  T halfSphereVol = sphere.Volume() / 2;
-
-  // Cylinder contribution
-  T vCyl = cyl.VolumeBelow(_plane);
-  auto covCyl = cyl.CenterOfVolumeBelow(_plane);
-
-  // Bottom hemisphere: center at (0,0,-halfLen)
-  Plane<T> planeBot(n, d + n.Z() * halfLen);
-  T vSphereBot = sphere.VolumeBelow(planeBot);
-  T vBot = std::min(vSphereBot, halfSphereVol);
-
-  // Top hemisphere: center at (0,0,+halfLen)
-  Plane<T> planeTop(n, d - n.Z() * halfLen);
-  T vSphereTop = sphere.VolumeBelow(planeTop);
-  T vTop = std::max(static_cast<T>(0), vSphereTop - halfSphereVol);
-
-  T totalVol = vCyl + vBot + vTop;
-  if (totalVol <= 0)
+  T vol;
+  Vector3<T> moment;
+  detail::capsuleBelowPlane(this->radius, this->length, _plane, vol, moment);
+  if (vol <= 0)
     return std::nullopt;
 
-  Vector3<T> moment(0, 0, 0);
-
-  // Cylinder moment
-  if (covCyl.has_value())
-    moment += (*covCyl) * vCyl;
-
-  // Bottom hemisphere moment
-  // We need the centroid of {sphere below cutting plane} intersect {z <= 0}
-  // in the sphere's local frame, then shift by (0,0,-halfLen).
-  if (vBot > 0)
-  {
-    Vector3<T> botCenter(0, 0, -halfLen);
-    if (vBot < 1e-12 * totalVol)
-    {
-      // Tiny slice: approximate centroid at hemisphere center to avoid
-      // catastrophic cancellation.
-      moment += botCenter * vBot;
-    }
-    else if (vBot >= halfSphereVol - 1e-15 * sphere.Volume())
-    {
-      // Entire hemisphere is below cutting plane
-      // Centroid of hemisphere (z <= 0) of sphere of radius r is at
-      // z = -3r/8
-      moment += (botCenter + Vector3<T>(0, 0, -3 * r / 8)) * vBot;
-    }
-    else
-    {
-      // Cutting plane intersects the hemisphere below the equator.
-      // The entire sphere volume below the cutting plane is within
-      // the hemisphere (vSphereBot <= halfSphereVol).
-      auto covSphBot = sphere.CenterOfVolumeBelow(planeBot);
-      if (covSphBot.has_value())
-        moment += (botCenter + *covSphBot) * vBot;
-    }
-  }
-
-  // Top hemisphere moment
-  if (vTop > 0)
-  {
-    Vector3<T> topCenter(0, 0, halfLen);
-    if (vTop < 1e-12 * totalVol)
-    {
-      // Tiny slice: approximate centroid at hemisphere center to avoid
-      // catastrophic cancellation in the subtraction formula.
-      moment += topCenter * vTop;
-    }
-    else if (vTop >= halfSphereVol - 1e-15 * sphere.Volume())
-    {
-      // Entire top hemisphere is below cutting plane
-      // Centroid of hemisphere (z >= 0) at z = +3r/8
-      moment += (topCenter + Vector3<T>(0, 0, 3 * r / 8)) * vTop;
-    }
-    else
-    {
-      // Cutting plane intersects the top hemisphere.
-      // Volume above equator and below cutting plane:
-      // vTop = vSphereTop - halfSphereVol
-      // This is the "annular" cap between the equator and the cutting plane.
-      // Centroid = (vSphereTop * covSphTop - halfSphereVol * covEquator)
-      //            / vTop
-      auto covSphTop = sphere.CenterOfVolumeBelow(planeTop);
-      // Centroid of bottom hemisphere (below equator) is at (0,0,-3r/8)
-      Vector3<T> covEquator(0, 0, -3 * r / 8);
-      if (covSphTop.has_value())
-      {
-        auto annularMoment = (*covSphTop) * vSphereTop
-                           - covEquator * halfSphereVol;
-        moment += (topCenter * vTop + annularMoment);
-      }
-    }
-  }
-
-  return moment / totalVol;
+  return moment / vol;
 }
 
 //////////////////////////////////////////////////

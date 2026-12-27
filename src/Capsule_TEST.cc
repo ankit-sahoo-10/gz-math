@@ -188,6 +188,75 @@ TEST(CapsuleTest, VolumeBelow)
     EXPECT_NEAR(cap.Volume() / 2, cap.VolumeBelow(plane), 1e-10);
   }
 
+  // Plane facing down, cutting only through the top hemisphere.
+  // Below it is z >= 2.5, a sphere cap with h = 0.5.
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Planed plane(math::Vector3d(0, 0, -1), -2.5);
+    double h = 0.5;
+    double expectedCapVol = GZ_PI * h * h * (3.0 - h) / 3.0;
+    EXPECT_NEAR(expectedCapVol, cap.VolumeBelow(plane), 1e-10);
+  }
+
+  // Plane facing down, cutting through the cylinder.
+  // Below it is z >= 1: 1 m of cylinder and the top hemisphere.
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Planed plane(math::Vector3d(0, 0, -1), -1.0);
+    EXPECT_NEAR(GZ_PI + 2.0 * GZ_PI / 3.0, cap.VolumeBelow(plane), 1e-10);
+  }
+
+  // Vertical plane x = 0.5
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Planed plane(math::Vector3d(1, 0, 0), 0.5);
+    // Circular segment x <= 0.5 times the length of the cylinder, plus
+    // the sphere minus a cap with h = 0.5.
+    double segment = std::acos(-0.5) + 0.5 * std::sqrt(0.75);
+    double h = 0.5;
+    double sphereBelow = 4.0 * GZ_PI / 3.0 - GZ_PI * h * h * (3.0 - h) / 3.0;
+    EXPECT_NEAR(4.0 * segment + sphereBelow, cap.VolumeBelow(plane), 1e-10);
+  }
+
+  // Tilted planes that cut through the hemispheres. Expected values are
+  // from numerical integration along the axis of the capsule.
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Vector3d normal(1, 0, 1);
+    normal.Normalize();
+    math::Planed plane(normal, 0.5 / std::sqrt(2.0));
+    EXPECT_NEAR(9.948376736368, cap.VolumeBelow(plane), 1e-9);
+
+    normal.Set(1, 2, -3);
+    normal.Normalize();
+    plane.Set(normal, 0.5 / std::sqrt(14.0));
+    EXPECT_NEAR(8.901179185171, cap.VolumeBelow(plane), 1e-9);
+
+    // z >= y + 1, where the volume works out to 5 pi / 3
+    normal.Set(0, 1, -1);
+    normal.Normalize();
+    plane.Set(normal, -1.0 / std::sqrt(2.0));
+    EXPECT_NEAR(5.0 * GZ_PI / 3.0, cap.VolumeBelow(plane), 1e-10);
+  }
+
+  // A normal that is not unit length describes the same plane
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Vector3d normal(1, 2, -3);
+    math::Planed scaled(normal, 0.5);
+    math::Planed unit(normal.Normalized(), 0.5 / normal.Length());
+    EXPECT_NEAR(cap.VolumeBelow(unit), cap.VolumeBelow(scaled), 1e-10);
+  }
+
+  // Degenerate plane with a zero normal
+  {
+    math::Capsuled cap(4.0, 1.0);
+    EXPECT_NEAR(cap.Volume(),
+      cap.VolumeBelow(math::Planed(math::Vector3d::Zero, 1.0)), 1e-10);
+    EXPECT_NEAR(0.0,
+      cap.VolumeBelow(math::Planed(math::Vector3d::Zero, -1.0)), 1e-10);
+  }
+
   // Invalid capsule
   {
     math::Capsuled cap(0.0, 0.0);
@@ -250,6 +319,84 @@ TEST(CapsuleTest, CenterOfVolumeBelow)
     EXPECT_NEAR(0.0, ws.X(), 1e-6);
     EXPECT_NEAR(0.0, ws.Y(), 1e-6);
     EXPECT_NEAR(0.0, ws.Z(), 1e-6);
+  }
+
+  // Plane facing down, cutting only through the top hemisphere: a sphere
+  // cap with h = 0.5, whose centroid is 3 (2r - h)^2 / (4 (3r - h)) above
+  // the center of the hemisphere.
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Planed plane(math::Vector3d(0, 0, -1), -2.5);
+    auto cov = cap.CenterOfVolumeBelow(plane);
+    ASSERT_TRUE(cov.has_value());
+    EXPECT_NEAR(0.0, cov->X(), 1e-10);
+    EXPECT_NEAR(0.0, cov->Y(), 1e-10);
+    EXPECT_NEAR(2.675, cov->Z(), 1e-10);
+  }
+
+  // Plane facing down, cutting through the cylinder: 1 m of cylinder
+  // centered at z = 1.5 and the top hemisphere centered at z = 2 + 3/8.
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Planed plane(math::Vector3d(0, 0, -1), -1.0);
+    auto cov = cap.CenterOfVolumeBelow(plane);
+    ASSERT_TRUE(cov.has_value());
+    EXPECT_NEAR(0.0, cov->X(), 1e-10);
+    EXPECT_NEAR(0.0, cov->Y(), 1e-10);
+    EXPECT_NEAR(1.85, cov->Z(), 1e-10);
+  }
+
+  // Vertical plane: the centroid stays at z = 0
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Planed plane(math::Vector3d(1, 0, 0), 0.5);
+    auto cov = cap.CenterOfVolumeBelow(plane);
+    ASSERT_TRUE(cov.has_value());
+    EXPECT_NEAR(-0.159326410891, cov->X(), 1e-9);
+    EXPECT_NEAR(0.0, cov->Y(), 1e-10);
+    EXPECT_NEAR(0.0, cov->Z(), 1e-10);
+  }
+
+  // Tilted planes that cut through the hemispheres. Expected values are
+  // from numerical integration along the axis of the capsule.
+  {
+    math::Capsuled cap(4.0, 1.0);
+    math::Vector3d normal(1, 0, 1);
+    normal.Normalize();
+    math::Planed plane(normal, 0.5 / std::sqrt(2.0));
+    auto cov = cap.CenterOfVolumeBelow(plane);
+    ASSERT_TRUE(cov.has_value());
+    EXPECT_NEAR(-0.078947368421, cov->X(), 1e-9);
+    EXPECT_NEAR(0.0, cov->Y(), 1e-10);
+    EXPECT_NEAR(-1.052631578947, cov->Z(), 1e-9);
+
+    normal.Set(1, 2, -3);
+    normal.Normalize();
+    plane.Set(normal, 0.5 / std::sqrt(14.0));
+    cov = cap.CenterOfVolumeBelow(plane);
+    ASSERT_TRUE(cov.has_value());
+    EXPECT_NEAR(-0.029411764706, cov->X(), 1e-9);
+    EXPECT_NEAR(-0.058823529412, cov->Y(), 1e-9);
+    EXPECT_NEAR(1.235294117647, cov->Z(), 1e-9);
+
+    normal.Set(0, 1, -1);
+    normal.Normalize();
+    plane.Set(normal, -1.0 / std::sqrt(2.0));
+    cov = cap.CenterOfVolumeBelow(plane);
+    ASSERT_TRUE(cov.has_value());
+    EXPECT_NEAR(0.0, cov->X(), 1e-10);
+    EXPECT_NEAR(-0.15, cov->Y(), 1e-10);
+    EXPECT_NEAR(1.775, cov->Z(), 1e-10);
+  }
+
+  // Degenerate plane with a zero normal
+  {
+    math::Capsuled cap(4.0, 1.0);
+    auto cov = cap.CenterOfVolumeBelow(math::Planed(math::Vector3d::Zero, 1));
+    ASSERT_TRUE(cov.has_value());
+    EXPECT_EQ(math::Vector3d::Zero, *cov);
+    EXPECT_FALSE(cap.CenterOfVolumeBelow(
+      math::Planed(math::Vector3d::Zero, -1)).has_value());
   }
 
   // Invalid capsule
