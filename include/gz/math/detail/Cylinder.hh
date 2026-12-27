@@ -146,6 +146,110 @@ T Cylinder<T>::Volume() const
          this->length;
 }
 
+namespace detail
+{
+//////////////////////////////////////////////////
+/// \brief Volume and first moments of the part of a cylinder below a plane
+/// that is neither horizontal nor vertical. The cylinder is centered at the
+/// origin, with its axis along z.
+/// \param[in] _r Radius of the cylinder.
+/// \param[in] _length Length of the cylinder.
+/// \param[in] _nxy Length of the xy part of the normal of the plane.
+/// \param[in] _nz Z component of the normal of the plane.
+/// \param[in] _d Offset of the plane.
+/// \param[out] _vol Volume below the plane.
+/// \param[out] _mPerp First moment along the xy part of the normal.
+/// \param[out] _mZ First moment along z.
+template<typename T>
+void cylinderBelowPlane(const T _r, const T _length, const T _nxy,
+                        const T _nz, const T _d,
+                        T &_vol, T &_mPerp, T &_mZ)
+{
+  const T r = _r;
+  const T halfLen = _length / 2;
+  const T fullArea = GZ_PI * r * r;
+
+  // The slice at height z is the part of a disk up to the signed distance
+  // p(z) = (d - nz * z) / nxy from its center. Let s be the distance from
+  // the end of the cylinder with the smallest p, then p = pLo + slope * s.
+  const T slope = std::abs(_nz) / _nxy;
+  const T pLo = _d / _nxy - slope * halfLen;
+  const T pHi = _d / _nxy + slope * halfLen;
+  const T sign = (_nz > 0) ? static_cast<T>(-1) : static_cast<T>(1);
+
+  // Slices are empty for s < s1, and full disks for s > s2.
+  const T zero = 0;
+  const T s1 = (pLo >= -r) ? zero : std::min((-r - pLo) / slope, _length);
+  const T s2 = (pHi <= r) ? _length : std::max((r - pLo) / slope, zero);
+
+  _vol = fullArea * (_length - s2);
+  _mPerp = 0;
+  _mZ = sign * _vol * s2 / 2;
+
+  const T pLoC = std::max(pLo, -r);
+  const T pHiC = std::min(pHi, r);
+  if (s1 >= s2)
+    return;
+
+  // Closed form, with antiderivatives in p.
+  const T width = std::min(slope * (s2 - s1), 2 * r);
+  if (width > r / 4)
+  {
+    const T dF = circSegAreaAntideriv(pHiC, r) - circSegAreaAntideriv(pLoC, r);
+    const T dH = circSegPAntideriv(pHiC, r) - circSegPAntideriv(pLoC, r);
+    const T dJ = r2p2_32_Antideriv(pHiC, r) - r2p2_32_Antideriv(pLoC, r);
+    _vol += dF / slope;
+    _mPerp -= 2 * dJ / (3 * slope);
+    _mZ += (_d * dF - _nxy * dH) / (slope * _nz);
+    return;
+  }
+
+  // The differences above lose all precision when p barely changes, so use
+  // Gauss-Legendre quadrature instead. With q the distance from p to the
+  // nearest edge of the disk, everything is smooth in v = sqrt(q), and 8
+  // points are enough for this width.
+  const bool lower = pLoC + pHiC <= 0;
+  const T q0 = std::max(lower ? r + pLoC : r - pHiC, zero);
+  const T v0 = std::sqrt(q0);
+  const T v1 = std::sqrt(q0 + width);
+  const T sumV = v0 + v1;
+  if (sumV <= 0)
+    return;
+
+  constexpr double kNodes[] = {0.1834346424956498, 0.5255324099163290,
+                               0.7966664774136267, 0.9602898564975363};
+  constexpr double kWeights[] = {0.3626837833783620, 0.3137066458778873,
+                                 0.2223810344533745, 0.1012285362903763};
+  for (int i = 0; i < 8; ++i)
+  {
+    const T x = static_cast<T>((i % 2 ? 1 : -1) * kNodes[i / 2]);
+    const T t = (1 + x) / 2;
+    const T v = v0 + t * width / sumV;
+    const T ds = static_cast<T>(kWeights[i / 2]) * (s2 - s1) * v / sumV;
+    const T fromEdge = (s2 - s1) * t * (v + v0) / sumV;
+    const T s = lower ? s1 + fromEdge : s2 - fromEdge;
+
+    // Area of the segment between p and the nearest edge, which is
+    // r^2 (angle - sin(angle)) / 2. Use a series for small angles.
+    const T angle = 4 * std::asin(std::min(v / std::sqrt(2 * r),
+                                           static_cast<T>(1)));
+    const T a2 = angle * angle;
+    const T diff = (angle < static_cast<T>(0.5)) ?
+      angle * a2 / 6 * (1 - a2 / 20 * (1 - a2 / 42 * (1 - a2 / 72))) :
+      angle - std::sin(angle);
+    const T segment = r * r * diff / 2;
+    const T area = lower ? segment : fullArea - segment;
+
+    // Half of the chord
+    const T half = v * std::sqrt(std::max(2 * r - v * v, zero));
+
+    _vol += area * ds;
+    _mPerp -= 2 * half * half * half / 3 * ds;
+    _mZ += sign * area * (s - halfLen) * ds;
+  }
+}
+}  // namespace detail
+
 //////////////////////////////////////////////////
 template<typename T>
 T Cylinder<T>::VolumeBelow(const Plane<T> &_plane) const
@@ -187,26 +291,8 @@ T Cylinder<T>::VolumeBelow(const Plane<T> &_plane) const
   }
 
   // General case: both nxy > 0 and nz != 0
-  // p(z) = (d - nz*z) / nxy at each height z
-  auto p1 = (d + nz * halfLen) / nxy;  // p at z = -halfLen
-  auto p2 = (d - nz * halfLen) / nxy;  // p at z = +halfLen
-  auto pLo = std::min(p1, p2);
-  auto pHi = std::max(p1, p2);
-  auto dzDp = nxy / std::abs(nz);
-
-  T vol = 0;
-
-  // Full-circle region: p > r
-  if (pHi > r)
-    vol += fullArea * (pHi - std::max(pLo, r)) * dzDp;
-
-  // Partial region: -r <= p <= r
-  auto pLoC = std::max(pLo, -r);
-  auto pHiC = std::min(pHi, r);
-  if (pLoC < pHiC)
-    vol += (detail::circSegAreaAntideriv(pHiC, r)
-          - detail::circSegAreaAntideriv(pLoC, r)) * dzDp;
-
+  T vol, mPerp, mZ;
+  detail::cylinderBelowPlane<T>(r, this->length, nxy, nz, d, vol, mPerp, mZ);
   return vol;
 }
 
@@ -271,67 +357,13 @@ std::optional<Vector3<T>>
   }
 
   // General case
-  auto p1 = (d + nz * halfLen) / nxy;
-  auto p2 = (d - nz * halfLen) / nxy;
-  auto pLo = std::min(p1, p2);
-  auto pHi = std::max(p1, p2);
-  auto dzDp = nxy / std::abs(nz);
-
-  T vol = 0;
-
-  // Volume computation (same as VolumeBelow)
-  if (pHi > r)
-    vol += fullArea * (pHi - std::max(pLo, r)) * dzDp;
-  auto pLoC = std::max(pLo, -r);
-  auto pHiC = std::min(pHi, r);
-  if (pLoC < pHiC)
-    vol += (detail::circSegAreaAntideriv(pHiC, r)
-          - detail::circSegAreaAntideriv(pLoC, r)) * dzDp;
-
+  T vol, mPerp, mZ;
+  detail::cylinderBelowPlane<T>(r, this->length, nxy, nz, d, vol, mPerp, mZ);
   if (vol <= 0)
     return std::nullopt;
 
-  // Z-moment: Mz = (nxy/(|nz|*nz)) * integral of (d-nxy*p)*A(p) dp
-  // = (nxy/(|nz|*nz)) * [d*F(p) - nxy*H(p)] evaluated over regions
-  T zMomIntegral = 0;
-
-  // Full-circle region: p > r → A = pi*r^2
-  // integral of (d - nxy*p) * pi*r^2 dp
-  // = pi*r^2 * [d*p - nxy*p^2/2]
-  if (pHi > r)
-  {
-    auto pFullLo = std::max(pLo, r);
-    zMomIntegral += fullArea * (d * (pHi - pFullLo)
-      - nxy * (pHi * pHi - pFullLo * pFullLo) / 2);
-  }
-
-  // Partial region: -r <= p <= r
-  if (pLoC < pHiC)
-  {
-    zMomIntegral +=
-      d * (detail::circSegAreaAntideriv(pHiC, r)
-         - detail::circSegAreaAntideriv(pLoC, r))
-    - nxy * (detail::circSegPAntideriv(pHiC, r)
-           - detail::circSegPAntideriv(pLoC, r));
-  }
-
-  auto Mz = (nxy / (std::abs(nz) * nz)) * zMomIntegral;
-
-  // XY-moments via perpendicular first moment of circular segment
-  // m_perp(p) = -(2/3)*(R^2-p^2)^(3/2) for |p| < R, else 0
-  // Mx = -(2*nx)/(3*|nz|) * [J(pHiC) - J(pLoC)]
-  // My = -(2*ny)/(3*|nz|) * [J(pHiC) - J(pLoC)]
-  T Mx = 0, My = 0;
-  if (pLoC < pHiC)
-  {
-    auto dJ = detail::r2p2_32_Antideriv(pHiC, r)
-            - detail::r2p2_32_Antideriv(pLoC, r);
-    auto coeff = static_cast<T>(-2) / (3 * std::abs(nz));
-    Mx = nx * coeff * dJ;
-    My = ny * coeff * dJ;
-  }
-
-  auto centroid = Vector3<T>(Mx / vol, My / vol, Mz / vol);
+  auto centroid = Vector3<T>(
+    nx / nxy * mPerp / vol, ny / nxy * mPerp / vol, mZ / vol);
   return this->rotOffset.RotateVector(centroid);
 }
 

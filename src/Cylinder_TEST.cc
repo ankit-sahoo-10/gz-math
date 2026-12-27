@@ -477,3 +477,43 @@ TEST(CylinderTest, Centroid)
   ASSERT_TRUE(cov.has_value());
   EXPECT_EQ(cylinder.Centroid(), cov.value());
 }
+
+//////////////////////////////////////////////////
+TEST(CylinderTest, VolumeBelowAlmostVerticalPlane)
+{
+  // The result has to approach the one of the vertical plane x = offset
+  for (const double offset : {-0.999, -0.5, 0.0, 0.5, 0.999})
+  {
+    const math::Cylinderd cylinder(4.0, 1.0);
+    const math::Planed vertical(math::Vector3d(1, 0, 0), offset);
+    const double volume = cylinder.VolumeBelow(vertical);
+    const auto center = cylinder.CenterOfVolumeBelow(vertical);
+    ASSERT_TRUE(center.has_value());
+
+    for (const double nz : {1e-7, -1e-7, 1e-9, -1e-9, 1e-12, -1e-12})
+    {
+      const math::Planed plane(math::Vector3d(1, 0, nz), offset);
+      EXPECT_NEAR(volume, cylinder.VolumeBelow(plane), 1e-9)
+        << offset << " " << nz;
+      const auto result = cylinder.CenterOfVolumeBelow(plane);
+      ASSERT_TRUE(result.has_value());
+      EXPECT_NEAR(center->X(), result->X(), 1e-6) << offset << " " << nz;
+      EXPECT_NEAR(0.0, result->Y(), 1e-6) << offset << " " << nz;
+      EXPECT_NEAR(0.0, result->Z(), 1e-3) << offset << " " << nz;
+    }
+
+    const math::Cylinderf cylinderF(4.0f, 1.0f);
+    for (const float nz : {1e-3f, -1e-3f, 1e-5f, -1e-5f, 1e-8f, -1e-8f})
+    {
+      const math::Planef plane(
+        math::Vector3f(1, 0, nz), static_cast<float>(offset));
+      // The two sides of the plane add up to the whole cylinder
+      const math::Planef flipped(
+        math::Vector3f(-1, 0, -nz), static_cast<float>(-offset));
+      EXPECT_NEAR(volume, cylinderF.VolumeBelow(plane), 1e-3)
+        << offset << " " << nz;
+      EXPECT_NEAR(cylinderF.Volume(), cylinderF.VolumeBelow(plane) +
+        cylinderF.VolumeBelow(flipped), 1e-4) << offset << " " << nz;
+    }
+  }
+}
