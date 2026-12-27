@@ -295,6 +295,29 @@ TEST(Line2Test, Intersect)
   EXPECT_TRUE(lineA.Intersect(lineB, pt));
   EXPECT_EQ(pt, math::Vector2d(5, 0));
 
+  // Parallel lines that aren't collinear, but with overlapping bounds
+  lineA.Set(-1, 3, 3, -1);
+  lineB.Set(4, 1, 2, 3);
+  EXPECT_FALSE(lineA.Intersect(lineB, pt));
+  EXPECT_FALSE(lineB.Intersect(lineA, pt));
+  EXPECT_FALSE(lineA.Collinear(lineB));
+
+  // Collinear lines where one contains the other
+  lineA.Set(0, 0, 10, 0);
+  lineB.Set(4, 0, 6, 0);
+  EXPECT_TRUE(lineA.Intersect(lineB, pt));
+  EXPECT_EQ(pt, math::Vector2d(4, 0));
+  EXPECT_TRUE(lineB.Intersect(lineA, pt));
+  EXPECT_EQ(pt, math::Vector2d(4, 0));
+
+  // Float coordinates that can't be represented exactly
+  for (int i = 1; i < 10; ++i)
+  {
+    const float f = 1.7f * static_cast<float>(i);
+    EXPECT_TRUE(math::Line2f(0, 0, 17.0f, 51.0f).Intersect(
+          math::Line2f(f, 3 * f, f, 3 * f))) << i;
+  }
+
   // Lines whose extensions intersect, but intersection Y is outside bounds
   lineA.Set(-10, 0, 10, 0);
   lineB.Set(0, 2, 0, 10);

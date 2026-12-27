@@ -18,6 +18,8 @@
 #define GZ_MATH_LINE2_HH_
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <gz/math/Vector2.hh>
 #include <gz/math/config.hh>
 
@@ -196,20 +198,26 @@ namespace gz::math
     {
       T d = this->CrossProduct(_line);
 
-      // d is zero if the two line are collinear. Must check special
-      // cases.
+      // d is zero if the two lines are parallel. They only intersect when an
+      // end point of one line is on the other line.
       if (math::equal(d, static_cast<T>(0), static_cast<T>(_epsilon)))
       {
         // Check if _line's starting point is on the line.
-        if (this->Within(_line[0], _epsilon))
+        if (this->Touches(_line[0], _epsilon))
         {
           _pt = _line[0];
           return true;
         }
         // Check if _line's ending point is on the line.
-        else if (this->Within(_line[1], _epsilon))
+        else if (this->Touches(_line[1], _epsilon))
         {
           _pt = _line[1];
+          return true;
+        }
+        // Check if this line is completely inside of _line.
+        else if (_line.Touches(this->pts[0], _epsilon))
+        {
+          _pt = this->pts[0];
           return true;
         }
         // Other wise return false.
@@ -301,6 +309,36 @@ namespace gz::math
     {
       _out << _line[0] << " " << _line[1];
       return _out;
+    }
+
+    /// \brief Check if a point is on this line segment, using the distance to
+    /// the segment.
+    /// \param[in] _pt The point to check.
+    /// \param[in] _epsilon The largest distance that counts as touching. It is
+    /// increased if the coordinates are too large to be that accurate in T.
+    /// \return True if the point is on the segment.
+    private: bool Touches(const math::Vector2<T> &_pt, double _epsilon) const
+    {
+      double size = 0.0;
+      for (const auto &p : {this->pts[0], this->pts[1], _pt})
+      {
+        size = std::max(size, std::abs(static_cast<double>(p.X())));
+        size = std::max(size, std::abs(static_cast<double>(p.Y())));
+      }
+      const double tolerance = std::max(_epsilon,
+          4.0 * static_cast<double>(std::numeric_limits<T>::epsilon()) * size);
+
+      const Vector2d start(this->pts[0].X(), this->pts[0].Y());
+      const Vector2d line =
+        Vector2d(this->pts[1].X(), this->pts[1].Y()) - start;
+      const Vector2d pt = Vector2d(_pt.X(), _pt.Y()) - start;
+
+      const double lengthSquared = line.Dot(line);
+      double t = 0.0;
+      if (lengthSquared > 0.0)
+        t = clamp(pt.Dot(line) / lengthSquared, 0.0, 1.0);
+
+      return pt.Distance(line * t) <= tolerance;
     }
 
     private: math::Vector2<T> pts[2];
