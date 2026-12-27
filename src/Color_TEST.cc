@@ -455,4 +455,18 @@ TEST(Color, HSV)
   EXPECT_NEAR(clr.G(), 0.3f, 1e-3);
   EXPECT_NEAR(clr.B(), 0.3f, 1e-3);
   EXPECT_NEAR(clr.A(), 1.0, 1e-3);
+
+  // The fraction of the hue is kept
+  clr.SetFromHSV(30.5f, 1.0f, 1.0f);
+  EXPECT_NEAR(clr.R(), 1.0f, 1e-6);
+  EXPECT_NEAR(clr.G(), 30.5f / 60.0f, 1e-6);
+  EXPECT_NEAR(clr.B(), 0.0f, 1e-6);
+
+  // RGB -> HSV -> RGB
+  const math::Color original(0.2f, 0.81f, 0.913f);
+  hsv = original.HSV();
+  clr.SetFromHSV(hsv.X(), hsv.Y(), hsv.Z());
+  EXPECT_NEAR(clr.R(), original.R(), 1e-5);
+  EXPECT_NEAR(clr.G(), original.G(), 1e-5);
+  EXPECT_NEAR(clr.B(), original.B(), 1e-5);
 }
