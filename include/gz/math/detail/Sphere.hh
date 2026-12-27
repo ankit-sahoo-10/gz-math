@@ -116,8 +116,17 @@ template<typename T>
 T Sphere<T>::VolumeBelow(const Plane<T> &_plane) const
 {
   auto r = this->radius;
-  // get nearest point to center on plane
-  auto dist = _plane.Distance(Vector3<T>::Zero);
+  auto normalLength = _plane.Normal().Length();
+  if (normalLength <= 0)
+  {
+    // Degenerate plane: every point is below it if the offset is not
+    // negative, and none is otherwise.
+    return (_plane.Offset() >= 0) ? Volume() : 0.0;
+  }
+
+  // Signed distance from the center to the plane. Plane::Distance is
+  // scaled by the length of the normal, so divide it out.
+  auto dist = _plane.Distance(Vector3<T>::Zero) / normalLength;
 
   if (dist < -r)
   {
@@ -140,8 +149,18 @@ std::optional<Vector3<T>>
  Sphere<T>::CenterOfVolumeBelow(const Plane<T> &_plane) const
 {
   auto r = this->radius;
-  // get nearest point to center on plane
-  auto dist = _plane.Distance(Vector3<T>::Zero);
+  auto normalLength = _plane.Normal().Length();
+  if (normalLength <= 0)
+  {
+    // Degenerate plane, see VolumeBelow.
+    if (_plane.Offset() >= 0)
+      return Vector3<T>{0, 0, 0};
+    return std::nullopt;
+  }
+
+  // Signed distance from the center to the plane. Plane::Distance is
+  // scaled by the length of the normal, so divide it out.
+  auto dist = _plane.Distance(Vector3<T>::Zero) / normalLength;
 
   if (dist < -r)
   {
@@ -162,7 +181,7 @@ std::optional<Vector3<T>>
   auto numerator = 2 * r - h;
 
   auto z = 3 * numerator * numerator / (4 * (3 * r - h));
-  return - z * _plane.Normal().Normalized();
+  return _plane.Normal() * (-z / normalLength);
 }
 
 //////////////////////////////////////////////////

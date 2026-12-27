@@ -183,6 +183,33 @@ TEST(SphereTest, VolumeBelow)
     Planed _plane(Vector3d{0, 0, 1}, -0.5);
     EXPECT_NEAR(10.60288, sphere.VolumeBelow(_plane), 1e-3);
   }
+
+  // A normal that is not unit length describes the same plane
+  {
+    Planed _plane(Vector3d{0, 0, 4}, 2);
+    EXPECT_NEAR(22.90745, sphere.VolumeBelow(_plane), 1e-3);
+  }
+
+  {
+    Planed _plane(Vector3d{0, 0, -3}, -1.5);
+    EXPECT_NEAR(10.60288, sphere.VolumeBelow(_plane), 1e-3);
+  }
+
+  {
+    Planed _plane(Vector3d{0, 0, 0.1}, 0.05);
+    EXPECT_NEAR(22.90745, sphere.VolumeBelow(_plane), 1e-3);
+  }
+
+  // Degenerate plane with a zero normal
+  {
+    Planed _plane(Vector3d::Zero, 1);
+    EXPECT_NEAR(sphere.Volume(), sphere.VolumeBelow(_plane), 1e-3);
+  }
+
+  {
+    Planed _plane(Vector3d::Zero, -1);
+    EXPECT_NEAR(0, sphere.VolumeBelow(_plane), 1e-3);
+  }
 }
 
 //////////////////////////////////////////////////
@@ -230,6 +257,28 @@ TEST(SphereTest, CenterOfVolumeBelow)
     Planed _plane(Vector3d{0, 1, 0}, Vector2d(0, 0), 0.4 * r);
     EXPECT_EQ(
       Vector3d(0, -0.3375, 0), sphere.CenterOfVolumeBelow(_plane).value());
+  }
+
+  {
+    // Same plane as above, with a normal that is not unit length
+    Planed _plane(Vector3d{0, 2, 0}, Vector2d(0, 0), 0.8 * r);
+    EXPECT_EQ(
+      Vector3d(0, -0.3375, 0), sphere.CenterOfVolumeBelow(_plane).value());
+  }
+
+  {
+    // Same plane again, with a very small normal
+    Planed _plane(Vector3d{0, 1e-8, 0}, Vector2d(0, 0), 0.4e-8 * r);
+    EXPECT_EQ(
+      Vector3d(0, -0.3375, 0), sphere.CenterOfVolumeBelow(_plane).value());
+  }
+
+  {
+    // Degenerate plane with a zero normal
+    Planed below(Vector3d::Zero, 1);
+    EXPECT_EQ(Vector3d::Zero, sphere.CenterOfVolumeBelow(below).value());
+    Planed above(Vector3d::Zero, -1);
+    EXPECT_FALSE(sphere.CenterOfVolumeBelow(above).has_value());
   }
 
   {
